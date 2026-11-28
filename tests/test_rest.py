@@ -1156,3 +1156,69 @@ def test_locally_served_press_is_not_reported_as_a_button_action(
     assert session.calls[0]["params"]["deck_page_id"] == "next"
     assert status_body["deck_page_id"] == "next"
     assert status_body["deck_version"] == "v1"
+
+
+# --- local deck nav and the frame ETag -----------------------------------------
+
+
+def _synced_cache(tmp_path: Path):  # type: ignore[no-untyped-def]
+    from tests.test_cache_sync import DA, DB, FRAME_A, FRAME_B, FakeClient, _deck_body, _manager
+
+    mgr = _manager(tmp_path / "cache")
+    mgr.sync_deck(FakeClient(deck=(200, _deck_body()), blobs={DA: FRAME_A, DB: FRAME_B}), "TOK")
+    return mgr, DA, DB
+
+
+def test_local_nav_holds_the_served_page_etag_so_the_frame_get_304s(tmp_path: Path) -> None:
+    """The server promotes a reported deck page to the live frame. If the
+    frame GET on the same cycle still carried the pre-nav ETag, it would get a
+    200 for the page just painted and repaint it a second time."""
+    cache, da, db = _synced_cache(tmp_path)
+    cfg = _config(device_token="TOK", last_frame_etag=f'"{da}"')
+    cfg_path = tmp_path / "config.toml"
+    save_config(cfg, cfg_path)
+
+    session = FakeSession()
+    session.queue("GET", f"{BASE}/device/pi_png/frame", FakeResponse(304))
+    session.queue(
+        "POST", f"{BASE}/device/pi_png/status", FakeResponse(200, {"deck": {"version": "v1"}})
+    )
+    client = RestClient(SERVER_URL, session=session)  # type: ignore[arg-type]
+
+    report = ButtonReport(seed=3)
+    report.set("right")
+    paints: list[Image] = []
+    new_cfg, _next, _exit = _wake_cycle(
+        client, cfg, _status(), lambda img, _s: paints.append(img), cfg_path, report, cache
+    )
+
+    assert len(paints) == 1  # painted once, from the cache
+    frame_call = session.calls[0]
+    assert frame_call["headers"]["If-None-Match"] == f'"{db}"'
+    assert frame_call["params"]["deck_page_id"] == "next"
+    assert "button" not in frame_call["params"]  # consumed locally, not reported
+    assert new_cfg.rest.last_frame_etag == f'"{db}"'
+    assert parse_toml(cfg_path.read_text()).rest.last_frame_etag == f'"{db}"'
+
+
+def test_network_deck_frame_moves_local_nav_position(tmp_path: Path) -> None:
+    cache, _da, db = _synced_cache(tmp_path)
+    cfg = _config(device_token="TOK", last_frame_etag="")
+    cfg_path = tmp_path / "config.toml"
+    save_config(cfg, cfg_path)
+
+    frame_url = f"http://srv:8765/renders/{db}.png"
+    session = FakeSession()
+    session.queue(
+        "GET",
+        f"{BASE}/device/pi_png/frame",
+        FakeResponse(200, _frame_body(url=frame_url, render_id=db), headers={"ETag": f'"{db}"'}),
+    )
+    session.queue("GET", frame_url, FakeResponse(200, _png_bytes(32, 32)))
+    session.queue(
+        "POST", f"{BASE}/device/pi_png/status", FakeResponse(200, {"deck": {"version": "v1"}})
+    )
+    client = RestClient(SERVER_URL, session=session)  # type: ignore[arg-type]
+
+    _wake_cycle(client, cfg, _status(), _paint_noop, cfg_path, None, cache)
+    assert cache.current_page_id == "next"

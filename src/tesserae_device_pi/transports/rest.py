@@ -937,6 +937,18 @@ def _wake_cycle(
                     status.state = "idle"
                     status.last_error = None
                     status.last_paint_at = time.time()
+                    # The server promotes the reported page to this device's
+                    # live frame (deck_page_id below), so its ETag becomes the
+                    # page's digest. Hold that ETag now, or this cycle's frame
+                    # GET still carries the pre-nav one, gets a 200 for the
+                    # page just painted, and repaints it a second time.
+                    digest = cache.current_page_digest
+                    if digest:
+                        etag = f'"{digest}"'
+                        status.last_digest = digest
+                        if etag != config.rest.last_frame_etag:
+                            config = with_rest_updates(config, last_frame_etag=etag)
+                            save_config(config, config_path)
 
     # --- frame GET ---
     # A pending press rides the query so the server acts before it responds.
@@ -1045,7 +1057,7 @@ def _wake_cycle(
         # without repeatedly postponing it, or a chatty dashboard would
         # starve playback forever.
         if cache is not None:
-            cache.note_network_frame()
+            cache.note_network_frame(render_id=render_id if isinstance(render_id, str) else None)
     else:
         log.warning("frame GET unexpected status=%d body=%r", code, body)
 
