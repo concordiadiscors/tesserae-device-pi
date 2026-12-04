@@ -422,3 +422,20 @@ def test_current_page_digest_tracks_local_nav(tmp_path: Path) -> None:
     assert mgr.current_page_digest == DA
     mgr.local_nav("right")
     assert mgr.current_page_digest == DB
+
+
+def test_network_frame_prefers_the_current_page_when_pages_share_bytes(tmp_path: Path) -> None:
+    """Two pages with identical bytes share a digest. A network frame with
+    that digest must not pull the position back to the first of them when the
+    current page already matches."""
+    body = json.loads(_deck_body())
+    for page in body["pages"]:
+        page["digest"] = DA
+        page["bytes"] = len(FRAME_A)
+    mgr = _manager(tmp_path)
+    mgr.sync_deck(FakeClient(deck=(200, json.dumps(body)), blobs={DA: FRAME_A}), "TOK")
+    assert mgr.local_nav("right") is not None
+    assert mgr.current_page_id == "next"
+
+    mgr.note_network_frame(render_id=DA)
+    assert mgr.current_page_id == "next"

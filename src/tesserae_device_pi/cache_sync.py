@@ -430,6 +430,10 @@ class CacheManager:
         digest = render_id.strip().strip('"')
         if not digest:
             return
+        # Two pages can carry identical bytes. If the page we are already on
+        # matches, stay put rather than jumping to the first page that does.
+        if self.current_page_digest == digest:
+            return
         for page in self._deck.pages:
             if page.digest == digest:
                 if page.page_id != self._current_page_id:
